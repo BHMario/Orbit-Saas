@@ -1,0 +1,129 @@
+# ==============================
+# Orbit — CI Pipeline
+# ==============================
+# Runs on every push and pull request to main.
+# Backend: format check, vet, build, test
+# Frontend: typecheck, lint, format check, test, build
+#
+# PostgreSQL service is available for integration tests.
+# Failures block the pipeline.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.26"
+  NODE_VERSION: "22"
+
+jobs:
+  # ─────────────────────────────────────
+  # Backend checks
+  # ─────────────────────────────────────
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: orbit
+          POSTGRES_PASSWORD: orbit
+          POSTGRES_DB: orbit
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U orbit -d orbit"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+          --health-start-period 10s
+
+    env:
+      DATABASE_URL: postgres://orbit:orbit@localhost:5432/orbit?sslmode=disable
+      DATABASE_TEST_URL: postgres://orbit:orbit@localhost:5432/orbit_test?sslmode=disable
+      APP_ENV: test
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Create test database
+        run: |
+          PGPASSWORD=orbit psql -h localhost -U orbit -d orbit -c "CREATE DATABASE orbit_test OWNER orbit;"
+
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l cmd internal)
+          if [ -n "$unformatted" ]; then
+            echo "❌ The following files are not formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "✅ All Go files are formatted."
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Build
+        run: |
+          go build -o /dev/null ./cmd/api
+          go build -o /dev/null ./cmd/worker
+
+      - name: Run tests
+        run: go test -race -count=1 -timeout 120s ./...
+
+  # ─────────────────────────────────────
+  # Frontend checks
+  # ─────────────────────────────────────
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Format check
+        run: npm run format:check
+
+      - name: Tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
