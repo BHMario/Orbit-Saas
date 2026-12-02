@@ -13,6 +13,7 @@ Este directorio contiene las Architecture Decision Records del proyecto Orbit. C
 | [ADR-005](ADR-005-eventos-realtime.md) | Protocolo de eventos realtime | Aceptada |
 | [ADR-006](ADR-006-dsl-automatizacion.md) | DSL de automatización | Aceptada |
 | [ADR-007](ADR-007-archivado-retencion.md) | Archivado y retención de datos | Aceptada |
+| [ADR-008](ADR-008-migraciones-goose.md) | Herramienta de migraciones SQL (goose) | Aceptada |
 
 ## Formato
 

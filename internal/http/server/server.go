@@ -13,8 +13,8 @@ import (
 )
 
 // New creates and returns a configured *http.Server ready to ListenAndServe.
-func New(cfg *config.Config, logger *slog.Logger) *http.Server {
-	r := newRouter(cfg, logger)
+func New(cfg *config.Config, logger *slog.Logger, readiness handlers.ReadinessChecker) *http.Server {
+	r := newRouter(cfg, logger, readiness)
 
 	return &http.Server{
 		Addr:              cfg.HTTPAddr,
@@ -24,7 +24,7 @@ func New(cfg *config.Config, logger *slog.Logger) *http.Server {
 }
 
 // newRouter builds the chi router with all middleware and routes.
-func newRouter(cfg *config.Config, logger *slog.Logger) http.Handler {
+func newRouter(cfg *config.Config, logger *slog.Logger, readiness handlers.ReadinessChecker) http.Handler {
 	r := chi.NewRouter()
 
 	// --- Global middleware ---
@@ -34,7 +34,7 @@ func newRouter(cfg *config.Config, logger *slog.Logger) http.Handler {
 
 	// --- Health endpoints (outside /api/v1, no auth required) ---
 	r.Get("/health/live", handlers.HealthLive())
-	r.Get("/health/ready", handlers.HealthReady())
+	r.Get("/health/ready", handlers.HealthReady(readiness, logger))
 
 	// --- API v1 routes ---
 	r.Route("/api/v1", func(r chi.Router) {
@@ -60,6 +60,6 @@ func newRouter(cfg *config.Config, logger *slog.Logger) http.Handler {
 }
 
 // Router returns just the router for testing purposes.
-func Router(cfg *config.Config, logger *slog.Logger) http.Handler {
-	return newRouter(cfg, logger)
+func Router(cfg *config.Config, logger *slog.Logger, readiness handlers.ReadinessChecker) http.Handler {
+	return newRouter(cfg, logger, readiness)
 }

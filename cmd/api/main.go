@@ -12,6 +12,7 @@ import (
 
 	"github.com/BHMario/orbit/internal/config"
 	"github.com/BHMario/orbit/internal/http/server"
+	"github.com/BHMario/orbit/internal/persistence"
 )
 
 func main() {
@@ -31,8 +32,29 @@ func main() {
 		"http_addr", cfg.HTTPAddr,
 	)
 
+	// --- Connect to PostgreSQL ---
+	pool, err := persistence.NewPool(context.Background(), persistence.PoolConfig{
+		URL:               cfg.DatabaseURL,
+		MaxConns:          cfg.DBMaxConns,
+		MinConns:          cfg.DBMinConns,
+		MaxConnLifetime:   cfg.DBMaxConnLifetime,
+		MaxConnIdleTime:   cfg.DBMaxConnIdleTime,
+		ConnectTimeout:    cfg.DBConnectTimeout,
+		HealthCheckPeriod: cfg.DBHealthCheckPeriod,
+	})
+	if err != nil {
+		logger.Error("failed to initialize database pool", "error", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	logger.Info("connected to PostgreSQL",
+		"max_conns", cfg.DBMaxConns,
+		"min_conns", cfg.DBMinConns,
+	)
+
 	// --- Create HTTP server ---
-	srv := server.New(cfg, logger)
+	srv := server.New(cfg, logger, pool)
 
 	// --- Graceful shutdown ---
 	// Listen for OS signals in a separate goroutine.
@@ -58,7 +80,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Wait for shutdown to finish.
+	// Wait for shutdown to finish before closing DB pool via defer.
 	if err := <-shutdownErr; err != nil {
 		logger.Error("shutdown error", "error", err)
 		os.Exit(1)

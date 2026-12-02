@@ -51,18 +51,18 @@ lint: ## Ejecuta análisis estático (go vet)
 	go vet ./...
 
 fmt: ## Formatea código Go
-	gofmt -w cmd internal
+	gofmt -w cmd internal db
 
 # --- Base de datos ---
 
 migrate-up: ## Aplica migraciones pendientes
-	@echo "Migration runner not yet configured (see C07)"
+	go run ./cmd/migrate up
 
 migrate-down: ## Revierte la última migración
-	@echo "Migration runner not yet configured (see C07)"
+	go run ./cmd/migrate down
 
 migrate-status: ## Muestra estado de migraciones
-	@echo "Migration runner not yet configured (see C07)"
+	go run ./cmd/migrate status
 
 sqlc-generate: ## Genera código desde consultas SQL
 	@echo "sqlc not yet configured (see C08)"

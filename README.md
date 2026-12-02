@@ -107,8 +107,8 @@ make dev-up
 # 4. Instalar dependencias del frontend
 make fe-install
 
-# 5. Aplicar migraciones (disponible a partir de C07)
-make migrate-up
+# 5. Aplicar migraciones
+DATABASE_URL=postgres://orbit:orbit@localhost:5432/orbit?sslmode=disable make migrate-up
 
 # 6. Ejecutar el backend
 make run-api
