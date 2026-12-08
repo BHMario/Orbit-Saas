@@ -6,7 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/BHMario/orbit/db/migrations"
+	"github.com/BHMario/orbit/internal/persistence/sqlcdb"
 )
 
 func TestMigrations_FromEmptyDBAndPoolClose(t *testing.T) {
@@ -135,6 +138,21 @@ func TestMigrations_FromEmptyDBAndPoolClose(t *testing.T) {
 	if _, err := migrator.Up(ctx); err != nil {
 		pool.Close()
 		t.Fatalf("final Up() failed: %v", err)
+	}
+
+	// Verify sqlc generated query and explicit transaction wrapper work against PostgreSQL.
+	if err := WithTxQueries(ctx, pool, func(q *sqlcdb.Queries, _ pgx.Tx) error {
+		ok, err := q.CheckDatabaseReadiness(ctx)
+		if err != nil {
+			return err
+		}
+		if ok != 1 {
+			t.Fatalf("expected ok=1, got %d", ok)
+		}
+		return nil
+	}); err != nil {
+		pool.Close()
+		t.Fatalf("WithTxQueries() failed: %v", err)
 	}
 
 	// Verify pool closes cleanly and rejects subsequent pings.

@@ -154,3 +154,4 @@ Ver [docs/decisions/](../decisions/) para el registro completo de ADRs:
 - [Alcance del MVP](mvp-scope.md)
 - [Modelo de amenazas](threat-model.md)
 - [Modelo de datos](data-model.md)
+- [Convenciones de persistencia y sqlc](persistence-conventions.md)

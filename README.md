@@ -79,6 +79,7 @@ make migrate-up      # Aplica migraciones pendientes
 make migrate-down    # Revierte la última migración
 make migrate-status  # Estado de migraciones
 make sqlc-generate   # Genera código desde consultas SQL
+make sqlc-verify     # Verifica que el código sqlc está actualizado
 
 # Frontend
 make fe-install      # Instala dependencias
@@ -125,6 +126,7 @@ make fe-dev
   - [Alcance del MVP](docs/architecture/mvp-scope.md) — Qué incluye y qué no el MVP
   - [Modelo de amenazas](docs/architecture/threat-model.md) — Amenazas prioritarias y controles
   - [Modelo de datos](docs/architecture/data-model.md) — Tablas, relaciones y convenciones
+  - [Convenciones de persistencia](docs/architecture/persistence-conventions.md) — Reglas de SQL, `sqlc` y transacciones
 - [Decisiones técnicas (ADRs)](docs/decisions/README.md) — Registro de decisiones arquitectónicas
 - [API](docs/api/) — Documentación de endpoints (por completar)
 - [Guías operativas](docs/runbooks/) — Runbooks de operación (por completar)

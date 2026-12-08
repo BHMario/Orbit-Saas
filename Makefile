@@ -4,9 +4,11 @@
 
 .PHONY: help dev-up dev-down dev-logs dev-ps dev-reset \
         run-api run-worker build test lint fmt \
-        migrate-up migrate-down migrate-status sqlc-generate \
+        migrate-up migrate-down migrate-status sqlc-generate sqlc-verify \
         fe-install fe-dev fe-build fe-lint fe-test fe-typecheck \
         check
+
+SQLC := go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 
 help: ## Muestra esta ayuda
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -64,8 +66,11 @@ migrate-down: ## Revierte la última migración
 migrate-status: ## Muestra estado de migraciones
 	go run ./cmd/migrate status
 
-sqlc-generate: ## Genera código desde consultas SQL
-	@echo "sqlc not yet configured (see C08)"
+sqlc-generate: ## Genera código Go desde consultas SQL
+	$(SQLC) generate
+
+sqlc-verify: ## Verifica que el código generado por sqlc está actualizado
+	$(SQLC) diff
 
 # --- Frontend ---
 

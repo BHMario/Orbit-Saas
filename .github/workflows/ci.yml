@@ -67,6 +67,9 @@ jobs:
         run: |
           PGPASSWORD=orbit psql -h localhost -U orbit -d orbit -c "CREATE DATABASE orbit_test OWNER orbit;"
 
+      - name: Verify sqlc generated code
+        run: go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 diff
+
       - name: Check formatting
         run: |
           unformatted=$(gofmt -l cmd internal db)
