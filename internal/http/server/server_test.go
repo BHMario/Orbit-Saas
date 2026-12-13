@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/BHMario/orbit/internal/config"
+	"github.com/BHMario/orbit/internal/http/response"
 )
 
 type stubReadinessChecker struct {
@@ -158,7 +158,7 @@ func TestAPIV1Root_ReturnsAppInfo(t *testing.T) {
 	}
 }
 
-func TestNotFound_Returns404(t *testing.T) {
+func TestNotFound_Returns404WithErrorEnvelope(t *testing.T) {
 	r := Router(testConfig(), testLogger(), stubReadinessChecker{})
 	srv := httptest.NewServer(r)
 	defer srv.Close()
@@ -172,10 +172,46 @@ func TestNotFound_Returns404(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusNotFound)
 	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/json; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want application/json; charset=utf-8", ct)
+	}
 
-	body, _ := io.ReadAll(resp.Body)
-	if len(body) == 0 {
-		t.Error("expected error body, got empty")
+	var env response.ErrorEnvelope
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		t.Fatalf("failed to decode ErrorEnvelope: %v", err)
+	}
+	if env.Error.Code != "not_found" {
+		t.Errorf("error.code = %q, want not_found", env.Error.Code)
+	}
+	if env.Error.RequestID == "" || env.Error.RequestID != resp.Header.Get("X-Request-ID") {
+		t.Errorf("error.request_id = %q, header = %q", env.Error.RequestID, resp.Header.Get("X-Request-ID"))
+	}
+}
+
+func TestMethodNotAllowed_Returns405WithErrorEnvelope(t *testing.T) {
+	r := Router(testConfig(), testLogger(), stubReadinessChecker{})
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/health/live", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /health/live failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusMethodNotAllowed)
+	}
+
+	var env response.ErrorEnvelope
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		t.Fatalf("failed to decode ErrorEnvelope: %v", err)
+	}
+	if env.Error.Code != "method_not_allowed" {
+		t.Errorf("error.code = %q, want method_not_allowed", env.Error.Code)
+	}
+	if env.Error.RequestID == "" {
+		t.Error("expected non-empty error.request_id")
 	}
 }
 

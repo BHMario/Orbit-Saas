@@ -8,24 +8,18 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/BHMario/orbit/internal/http/response"
 )
 
-// contextKey is an unexported type for context keys in this package.
-type contextKey string
-
 const (
-	// RequestIDKey is the context key for the request ID.
-	RequestIDKey contextKey = "request_id"
 	// RequestIDHeader is the HTTP header name for the request ID.
 	RequestIDHeader = "X-Request-ID"
 )
 
 // GetRequestID extracts the request ID from the context. Returns empty string if not set.
 func GetRequestID(ctx context.Context) string {
-	if id, ok := ctx.Value(RequestIDKey).(string); ok {
-		return id
-	}
-	return ""
+	return response.GetRequestID(ctx)
 }
 
 // RequestID generates a unique request ID for each request and adds it to the
@@ -37,11 +31,23 @@ func RequestID(next http.Handler) http.Handler {
 			id = uuid.New().String()
 		}
 
-		ctx := context.WithValue(r.Context(), RequestIDKey, id)
+		ctx := response.WithRequestID(r.Context(), id)
 		w.Header().Set(RequestIDHeader, id)
 
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// MaxBodyBytes limits the size of incoming request bodies to maxBytes.
+func MaxBodyBytes(maxBytes int64) func(next http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Body != nil && maxBytes > 0 {
+				r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // responseWriter wraps http.ResponseWriter to capture the status code.
@@ -99,21 +105,29 @@ func Logger(logger *slog.Logger) func(next http.Handler) http.Handler {
 	}
 }
 
-// Recoverer catches panics in HTTP handlers and returns a 500 error.
-// Panics are logged but not exposed to the client.
+// Recoverer catches panics in HTTP handlers and returns a safe 500 JSON error.
+// Panics are logged internally and never exposed to the client.
 func Recoverer(logger *slog.Logger) func(next http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if err := recover(); err != nil {
 					requestID := GetRequestID(r.Context())
-					logger.Error("panic recovered",
-						"error", err,
-						"method", r.Method,
-						"path", r.URL.Path,
-						"request_id", requestID,
+					if logger != nil {
+						logger.Error("panic recovered",
+							"error", err,
+							"method", r.Method,
+							"path", r.URL.Path,
+							"request_id", requestID,
+						)
+					}
+					response.Error(
+						w,
+						http.StatusInternalServerError,
+						"internal_error",
+						"An unexpected error occurred.",
+						requestID,
 					)
-					http.Error(w, `{"error":{"code":"internal_error","message":"An unexpected error occurred."}}`, http.StatusInternalServerError)
 				}
 			}()
 			next.ServeHTTP(w, r)

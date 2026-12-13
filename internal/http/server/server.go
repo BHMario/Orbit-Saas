@@ -10,6 +10,8 @@ import (
 	"github.com/BHMario/orbit/internal/config"
 	"github.com/BHMario/orbit/internal/http/handlers"
 	"github.com/BHMario/orbit/internal/http/middleware"
+	"github.com/BHMario/orbit/internal/http/request"
+	"github.com/BHMario/orbit/internal/http/response"
 )
 
 // New creates and returns a configured *http.Server ready to ListenAndServe.
@@ -31,6 +33,7 @@ func newRouter(cfg *config.Config, logger *slog.Logger, readiness handlers.Readi
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Logger(logger))
 	r.Use(middleware.Recoverer(logger))
+	r.Use(middleware.MaxBodyBytes(request.DefaultMaxBodyBytes))
 
 	// --- Health endpoints (outside /api/v1, no auth required) ---
 	r.Get("/health/live", handlers.HealthLive())
@@ -40,20 +43,31 @@ func newRouter(cfg *config.Config, logger *slog.Logger, readiness handlers.Readi
 	r.Route("/api/v1", func(r chi.Router) {
 		// Placeholder — routes will be added in future commits.
 		r.Get("/", func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"name":"` + cfg.AppName + `","version":"0.0.0"}`))
+			response.JSON(w, http.StatusOK, map[string]string{
+				"name":    cfg.AppName,
+				"version": "0.0.0",
+			})
 		})
 	})
 
 	// --- Not found / method not allowed ---
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
-		requestID := middleware.GetRequestID(r.Context())
-		http.Error(w, `{"error":{"code":"not_found","message":"The requested resource was not found.","request_id":"`+requestID+`"}}`, http.StatusNotFound)
+		response.Error(
+			w,
+			http.StatusNotFound,
+			"not_found",
+			"The requested resource was not found.",
+			response.GetRequestID(r.Context()),
+		)
 	})
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-		requestID := middleware.GetRequestID(r.Context())
-		http.Error(w, `{"error":{"code":"method_not_allowed","message":"Method not allowed.","request_id":"`+requestID+`"}}`, http.StatusMethodNotAllowed)
+		response.Error(
+			w,
+			http.StatusMethodNotAllowed,
+			"method_not_allowed",
+			"Method not allowed.",
+			response.GetRequestID(r.Context()),
+		)
 	})
 
 	return r
