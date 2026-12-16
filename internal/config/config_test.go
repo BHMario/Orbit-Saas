@@ -2,20 +2,29 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestLoad_Defaults(t *testing.T) {
-	// Clear env vars that might interfere
-	for _, key := range []string{
-		"APP_ENV", "HTTP_ADDR", "LOG_LEVEL", "DATABASE_URL",
-		"DB_MAX_CONNS", "DB_MIN_CONNS", "DB_MAX_CONN_LIFETIME",
+func clearConfigEnv(t *testing.T) {
+	t.Helper()
+	keys := []string{
+		"APP_ENV", "APP_NAME", "HTTP_ADDR", "PUBLIC_APP_URL", "API_BASE_URL", "LOG_LEVEL",
+		"DATABASE_URL", "DB_MAX_CONNS", "DB_MIN_CONNS", "DB_MAX_CONN_LIFETIME",
 		"DB_MAX_CONN_IDLE_TIME", "DB_CONNECT_TIMEOUT", "DB_HEALTH_CHECK_PERIOD",
-	} {
+		"CORS_ALLOWED_ORIGINS", "HTTP_READ_TIMEOUT", "HTTP_WRITE_TIMEOUT",
+		"HTTP_IDLE_TIMEOUT", "HTTP_REQUEST_TIMEOUT", "MAX_BODY_BYTES",
+		"TRUST_PROXY_HEADERS", "RATE_LIMIT_ENABLED", "RATE_LIMIT_REQUESTS", "RATE_LIMIT_WINDOW",
+	}
+	for _, key := range keys {
 		t.Setenv(key, "")
 		os.Unsetenv(key)
 	}
+}
+
+func TestLoad_Defaults(t *testing.T) {
+	clearConfigEnv(t)
 
 	cfg, err := Load()
 	if err != nil {
@@ -34,6 +43,18 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.LogLevel != "debug" {
 		t.Errorf("LogLevel = %q, want %q", cfg.LogLevel, "debug")
 	}
+	if cfg.MaxBodyBytes != 1<<20 {
+		t.Errorf("MaxBodyBytes = %d, want %d", cfg.MaxBodyBytes, 1<<20)
+	}
+	if !cfg.RateLimitEnabled {
+		t.Error("expected RateLimitEnabled = true by default")
+	}
+	if cfg.RateLimitRequests != 120 {
+		t.Errorf("RateLimitRequests = %d, want 120", cfg.RateLimitRequests)
+	}
+	if len(cfg.CORSAllowedOrigins) != 1 || cfg.CORSAllowedOrigins[0] != "http://localhost:5173" {
+		t.Errorf("CORSAllowedOrigins = %v, want [http://localhost:5173]", cfg.CORSAllowedOrigins)
+	}
 	if cfg.DBMaxConns != 20 {
 		t.Errorf("DBMaxConns = %d, want 20", cfg.DBMaxConns)
 	}
@@ -46,14 +67,18 @@ func TestLoad_Defaults(t *testing.T) {
 }
 
 func TestLoad_CustomValues(t *testing.T) {
+	clearConfigEnv(t)
+
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("HTTP_ADDR", ":9090")
 	t.Setenv("LOG_LEVEL", "warn")
 	t.Setenv("DATABASE_URL", "postgres://test@localhost/orbit")
 	t.Setenv("PUBLIC_APP_URL", "https://orbit.example.com")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://orbit.example.com, https://admin.example.com/")
 	t.Setenv("DB_MAX_CONNS", "30")
 	t.Setenv("DB_MIN_CONNS", "5")
 	t.Setenv("DB_CONNECT_TIMEOUT", "10s")
+	t.Setenv("RATE_LIMIT_REQUESTS", "60")
 
 	cfg, err := Load()
 	if err != nil {
@@ -69,6 +94,12 @@ func TestLoad_CustomValues(t *testing.T) {
 	if cfg.LogLevel != "warn" {
 		t.Errorf("LogLevel = %q, want %q", cfg.LogLevel, "warn")
 	}
+	if len(cfg.CORSAllowedOrigins) != 2 || cfg.CORSAllowedOrigins[1] != "https://admin.example.com" {
+		t.Errorf("CORSAllowedOrigins = %v", cfg.CORSAllowedOrigins)
+	}
+	if cfg.RateLimitRequests != 60 {
+		t.Errorf("RateLimitRequests = %d, want 60", cfg.RateLimitRequests)
+	}
 	if cfg.DBMaxConns != 30 {
 		t.Errorf("DBMaxConns = %d, want 30", cfg.DBMaxConns)
 	}
@@ -81,6 +112,7 @@ func TestLoad_CustomValues(t *testing.T) {
 }
 
 func TestLoad_InvalidAppEnv(t *testing.T) {
+	clearConfigEnv(t)
 	t.Setenv("APP_ENV", "staging")
 
 	_, err := Load()
@@ -90,6 +122,7 @@ func TestLoad_InvalidAppEnv(t *testing.T) {
 }
 
 func TestLoad_InvalidLogLevel(t *testing.T) {
+	clearConfigEnv(t)
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("LOG_LEVEL", "verbose")
 
@@ -99,13 +132,77 @@ func TestLoad_InvalidLogLevel(t *testing.T) {
 	}
 }
 
-func TestLoad_ProductionRequiresDB(t *testing.T) {
-	t.Setenv("APP_ENV", "production")
-	t.Setenv("DATABASE_URL", "")
+func TestLoad_ProductionRejectsInsecureConfig(t *testing.T) {
+	baseProd := func(t *testing.T) {
+		clearConfigEnv(t)
+		t.Setenv("APP_ENV", "production")
+		t.Setenv("DATABASE_URL", "postgres://test@localhost/orbit")
+		t.Setenv("PUBLIC_APP_URL", "https://orbit.example.com")
+	}
 
-	_, err := Load()
-	if err == nil {
-		t.Fatal("Load() should return error when DATABASE_URL is empty in production")
+	tests := []struct {
+		name        string
+		setup       func(t *testing.T)
+		wantContain string
+	}{
+		{
+			name: "missing database url",
+			setup: func(t *testing.T) {
+				t.Setenv("DATABASE_URL", "")
+			},
+			wantContain: "DATABASE_URL",
+		},
+		{
+			name: "wildcard CORS rejected",
+			setup: func(t *testing.T) {
+				t.Setenv("CORS_ALLOWED_ORIGINS", "*")
+			},
+			wantContain: "wildcard",
+		},
+		{
+			name: "non-https CORS origin rejected in production",
+			setup: func(t *testing.T) {
+				t.Setenv("CORS_ALLOWED_ORIGINS", "http://orbit.example.com")
+			},
+			wantContain: "https",
+		},
+		{
+			name: "rate limiting disabled rejected in production",
+			setup: func(t *testing.T) {
+				t.Setenv("RATE_LIMIT_ENABLED", "false")
+			},
+			wantContain: "RATE_LIMIT_ENABLED",
+		},
+		{
+			name: "invalid write timeout <= request timeout",
+			setup: func(t *testing.T) {
+				t.Setenv("HTTP_REQUEST_TIMEOUT", "20s")
+				t.Setenv("HTTP_WRITE_TIMEOUT", "15s")
+			},
+			wantContain: "HTTP_WRITE_TIMEOUT",
+		},
+		{
+			name: "non-positive max body bytes",
+			setup: func(t *testing.T) {
+				t.Setenv("MAX_BODY_BYTES", "0")
+			},
+			wantContain: "MAX_BODY_BYTES",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			baseProd(t)
+			tt.setup(t)
+
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("Load() should fail in production for %s", tt.name)
+			}
+			if !strings.Contains(err.Error(), tt.wantContain) {
+				t.Errorf("error %q should contain %q", err.Error(), tt.wantContain)
+			}
+		})
 	}
 }
 
@@ -134,6 +231,7 @@ func TestLoad_InvalidDBPoolSettings(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			clearConfigEnv(t)
 			t.Setenv("APP_ENV", "development")
 			for k, v := range tt.env {
 				t.Setenv(k, v)

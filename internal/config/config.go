@@ -1,9 +1,10 @@
 // Package config loads and validates application configuration from environment variables.
-// Missing critical variables cause the application to fail fast at startup.
+// Missing critical variables or insecure production settings cause the application to fail fast at startup.
 package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -17,6 +18,14 @@ const (
 	defaultDBMaxConnIdleTime         = 5 * time.Minute
 	defaultDBConnectTimeout          = 5 * time.Second
 	defaultDBHealthCheckPeriod       = 1 * time.Minute
+
+	defaultHTTPReadTimeout          = 15 * time.Second
+	defaultHTTPWriteTimeout         = 30 * time.Second
+	defaultHTTPIdleTimeout          = 60 * time.Second
+	defaultHTTPRequestTimeout       = 25 * time.Second
+	defaultMaxBodyBytes       int64 = 1 << 20 // 1 MiB
+	defaultRateLimitRequests        = 120
+	defaultRateLimitWindow          = 1 * time.Minute
 )
 
 // Config holds all application configuration.
@@ -35,6 +44,22 @@ type Config struct {
 	// LogLevel controls the minimum log level: "debug", "info", "warn", "error".
 	LogLevel string
 
+	// HTTP timeouts and payload limits
+	HTTPReadTimeout    time.Duration
+	HTTPWriteTimeout   time.Duration
+	HTTPIdleTimeout    time.Duration
+	HTTPRequestTimeout time.Duration
+	MaxBodyBytes       int64
+	TrustProxyHeaders  bool
+
+	// CORS allowlist
+	CORSAllowedOrigins []string
+
+	// Rate limiting
+	RateLimitEnabled  bool
+	RateLimitRequests int
+	RateLimitWindow   time.Duration
+
 	// DatabaseURL is the PostgreSQL connection string.
 	DatabaseURL string
 	// DBMaxConns is the maximum number of connections in the pool.
@@ -52,7 +77,7 @@ type Config struct {
 }
 
 // Load reads configuration from environment variables and returns a validated Config.
-// It returns an error listing all missing or invalid variables.
+// It returns an error listing all missing, invalid, or insecure variables.
 func Load() (*Config, error) {
 	var parseErrs []string
 
@@ -86,13 +111,74 @@ func Load() (*Config, error) {
 		parseErrs = append(parseErrs, err.Error())
 	}
 
+	httpReadTimeout, err := getEnvDuration("HTTP_READ_TIMEOUT", defaultHTTPReadTimeout)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
+	httpWriteTimeout, err := getEnvDuration("HTTP_WRITE_TIMEOUT", defaultHTTPWriteTimeout)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
+	httpIdleTimeout, err := getEnvDuration("HTTP_IDLE_TIMEOUT", defaultHTTPIdleTimeout)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
+	httpRequestTimeout, err := getEnvDuration("HTTP_REQUEST_TIMEOUT", defaultHTTPRequestTimeout)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
+	maxBodyBytes, err := getEnvInt64("MAX_BODY_BYTES", defaultMaxBodyBytes)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
+	trustProxyHeaders, err := getEnvBool("TRUST_PROXY_HEADERS", false)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
+	rateLimitEnabled, err := getEnvBool("RATE_LIMIT_ENABLED", true)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
+	rateLimitRequests, err := getEnvInt("RATE_LIMIT_REQUESTS", defaultRateLimitRequests)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
+	rateLimitWindow, err := getEnvDuration("RATE_LIMIT_WINDOW", defaultRateLimitWindow)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
+	publicAppURL := getEnvOrDefault("PUBLIC_APP_URL", "http://localhost:5173")
+	corsOrigins := parseCSVEnv("CORS_ALLOWED_ORIGINS")
+	if len(corsOrigins) == 0 && publicAppURL != "" {
+		corsOrigins = []string{strings.TrimRight(publicAppURL, "/")}
+	}
+
 	cfg := &Config{
 		AppEnv:              getEnvOrDefault("APP_ENV", "development"),
 		AppName:             getEnvOrDefault("APP_NAME", "orbit"),
 		HTTPAddr:            getEnvOrDefault("HTTP_ADDR", ":8080"),
-		PublicAppURL:        getEnvOrDefault("PUBLIC_APP_URL", "http://localhost:5173"),
+		PublicAppURL:        publicAppURL,
 		APIBaseURL:          getEnvOrDefault("API_BASE_URL", "http://localhost:8080/api/v1"),
 		LogLevel:            getEnvOrDefault("LOG_LEVEL", "debug"),
+		HTTPReadTimeout:     httpReadTimeout,
+		HTTPWriteTimeout:    httpWriteTimeout,
+		HTTPIdleTimeout:     httpIdleTimeout,
+		HTTPRequestTimeout:  httpRequestTimeout,
+		MaxBodyBytes:        maxBodyBytes,
+		TrustProxyHeaders:   trustProxyHeaders,
+		CORSAllowedOrigins:  corsOrigins,
+		RateLimitEnabled:    rateLimitEnabled,
+		RateLimitRequests:   rateLimitRequests,
+		RateLimitWindow:     rateLimitWindow,
 		DatabaseURL:         os.Getenv("DATABASE_URL"),
 		DBMaxConns:          dbMaxConns,
 		DBMinConns:          dbMinConns,
@@ -146,6 +232,47 @@ func (c *Config) validate(errs []string) error {
 		errs = append(errs, fmt.Sprintf("LOG_LEVEL must be one of: debug, info, warn, error; got %q", c.LogLevel))
 	}
 
+	// Validate HTTP timeouts and payload limits
+	if c.HTTPReadTimeout <= 0 {
+		errs = append(errs, "HTTP_READ_TIMEOUT must be positive")
+	}
+	if c.HTTPWriteTimeout <= 0 {
+		errs = append(errs, "HTTP_WRITE_TIMEOUT must be positive")
+	}
+	if c.HTTPIdleTimeout <= 0 {
+		errs = append(errs, "HTTP_IDLE_TIMEOUT must be positive")
+	}
+	if c.HTTPRequestTimeout <= 0 {
+		errs = append(errs, "HTTP_REQUEST_TIMEOUT must be positive")
+	}
+	if c.HTTPWriteTimeout > 0 && c.HTTPRequestTimeout > 0 && c.HTTPWriteTimeout <= c.HTTPRequestTimeout {
+		errs = append(errs, "HTTP_WRITE_TIMEOUT must be greater than HTTP_REQUEST_TIMEOUT")
+	}
+	if c.MaxBodyBytes <= 0 {
+		errs = append(errs, "MAX_BODY_BYTES must be positive")
+	}
+
+	// Validate rate limiting
+	if c.RateLimitEnabled {
+		if c.RateLimitRequests < 1 {
+			errs = append(errs, fmt.Sprintf("RATE_LIMIT_REQUESTS must be >= 1; got %d", c.RateLimitRequests))
+		}
+		if c.RateLimitWindow <= 0 {
+			errs = append(errs, "RATE_LIMIT_WINDOW must be positive")
+		}
+	}
+
+	// Validate CORS allowlist origins
+	for _, origin := range c.CORSAllowedOrigins {
+		if origin == "*" {
+			errs = append(errs, "CORS_ALLOWED_ORIGINS cannot contain wildcard '*' (explicit origins required)")
+			continue
+		}
+		if err := validateOriginURL(origin, c.AppEnv == "production"); err != nil {
+			errs = append(errs, fmt.Sprintf("invalid CORS origin %q: %v", origin, err))
+		}
+	}
+
 	// Validate DB pool settings
 	if c.DBMaxConns < 1 {
 		errs = append(errs, fmt.Sprintf("DB_MAX_CONNS must be >= 1; got %d", c.DBMaxConns))
@@ -169,13 +296,20 @@ func (c *Config) validate(errs []string) error {
 		errs = append(errs, "DB_HEALTH_CHECK_PERIOD must be positive")
 	}
 
-	// In production, enforce stricter requirements
+	// In production, enforce stricter security requirements so insecure settings
+	// cannot be activated silently.
 	if c.AppEnv == "production" {
 		if c.DatabaseURL == "" {
 			errs = append(errs, "DATABASE_URL is required in production")
 		}
 		if c.PublicAppURL == "" {
 			errs = append(errs, "PUBLIC_APP_URL is required in production")
+		}
+		if len(c.CORSAllowedOrigins) == 0 {
+			errs = append(errs, "CORS_ALLOWED_ORIGINS (or PUBLIC_APP_URL) is required in production")
+		}
+		if !c.RateLimitEnabled {
+			errs = append(errs, "RATE_LIMIT_ENABLED cannot be false in production")
 		}
 	}
 
@@ -186,11 +320,62 @@ func (c *Config) validate(errs []string) error {
 	return nil
 }
 
+func validateOriginURL(raw string, requireHTTPS bool) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("must include scheme and host")
+	}
+	if requireHTTPS && u.Scheme != "https" {
+		return fmt.Errorf("must use https in production")
+	}
+	if !requireHTTPS && u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("scheme must be http or https")
+	}
+	if u.Path != "" && u.Path != "/" {
+		return fmt.Errorf("must not include a path")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("must not include query or fragment")
+	}
+	return nil
+}
+
+func parseCSVEnv(key string) []string {
+	v := os.Getenv(key)
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimRight(strings.TrimSpace(p), "/")
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
 func getEnvOrDefault(key, defaultValue string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}
 	return defaultValue
+}
+
+func getEnvInt(key string, defaultValue int) (int, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return defaultValue, nil
+	}
+	parsed, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a valid integer; got %q", key, v)
+	}
+	return parsed, nil
 }
 
 func getEnvInt32(key string, defaultValue int32) (int32, error) {
@@ -205,6 +390,18 @@ func getEnvInt32(key string, defaultValue int32) (int32, error) {
 	return int32(parsed), nil
 }
 
+func getEnvInt64(key string, defaultValue int64) (int64, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return defaultValue, nil
+	}
+	parsed, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a valid 64-bit integer; got %q", key, v)
+	}
+	return parsed, nil
+}
+
 func getEnvDuration(key string, defaultValue time.Duration) (time.Duration, error) {
 	v := os.Getenv(key)
 	if v == "" {
@@ -213,6 +410,18 @@ func getEnvDuration(key string, defaultValue time.Duration) (time.Duration, erro
 	parsed, err := time.ParseDuration(v)
 	if err != nil {
 		return 0, fmt.Errorf("%s must be a valid duration (e.g. 5s, 30m); got %q", key, v)
+	}
+	return parsed, nil
+}
+
+func getEnvBool(key string, defaultValue bool) (bool, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return defaultValue, nil
+	}
+	parsed, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s must be a valid boolean (true/false); got %q", key, v)
 	}
 	return parsed, nil
 }

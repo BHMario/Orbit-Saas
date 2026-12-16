@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/BHMario/orbit/internal/config"
 	"github.com/BHMario/orbit/internal/http/response"
@@ -24,12 +25,21 @@ func (s stubReadinessChecker) Ping(_ context.Context) error {
 
 func testConfig() *config.Config {
 	return &config.Config{
-		AppEnv:       "test",
-		AppName:      "orbit-test",
-		HTTPAddr:     ":0",
-		PublicAppURL: "http://localhost:5173",
-		APIBaseURL:   "http://localhost:8080/api/v1",
-		LogLevel:     "error",
+		AppEnv:             "test",
+		AppName:            "orbit-test",
+		HTTPAddr:           ":0",
+		PublicAppURL:       "http://localhost:5173",
+		APIBaseURL:         "http://localhost:8080/api/v1",
+		LogLevel:           "error",
+		CORSAllowedOrigins: []string{"http://localhost:5173"},
+		HTTPReadTimeout:    15 * time.Second,
+		HTTPWriteTimeout:   30 * time.Second,
+		HTTPIdleTimeout:    60 * time.Second,
+		HTTPRequestTimeout: 25 * time.Second,
+		MaxBodyBytes:       1 << 20,
+		RateLimitEnabled:   true,
+		RateLimitRequests:  100,
+		RateLimitWindow:    time.Minute,
 	}
 }
 
@@ -247,5 +257,84 @@ func TestContentType_IsJSON(t *testing.T) {
 	expected := "application/json; charset=utf-8"
 	if ct != expected {
 		t.Errorf("Content-Type = %q, want %q", ct, expected)
+	}
+}
+
+func TestServer_SecurityHeadersAndCORSIntegration(t *testing.T) {
+	r := Router(testConfig(), testLogger(), stubReadinessChecker{})
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/", nil)
+	req.Header.Set("Origin", "http://localhost:5173")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Error("expected X-Content-Type-Options: nosniff")
+	}
+	if resp.Header.Get("X-Frame-Options") != "DENY" {
+		t.Error("expected X-Frame-Options: DENY")
+	}
+	if resp.Header.Get("Access-Control-Allow-Origin") != "http://localhost:5173" {
+		t.Errorf("Access-Control-Allow-Origin = %q", resp.Header.Get("Access-Control-Allow-Origin"))
+	}
+}
+
+func TestServer_RateLimitAppliesToAPINotHealth(t *testing.T) {
+	cfg := testConfig()
+	cfg.RateLimitRequests = 1
+
+	r := Router(cfg, testLogger(), stubReadinessChecker{})
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	// Health endpoints are not rate limited.
+	for range 3 {
+		resp, err := http.Get(srv.URL + "/health/live")
+		if err != nil {
+			t.Fatalf("GET /health/live failed: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("/health/live status = %d, want 200", resp.StatusCode)
+		}
+	}
+
+	// API v1 allows 1 request, then returns 429.
+	first, err := http.Get(srv.URL + "/api/v1/")
+	if err != nil {
+		t.Fatalf("first GET /api/v1/ failed: %v", err)
+	}
+	first.Body.Close()
+	if first.StatusCode != http.StatusOK {
+		t.Fatalf("first status = %d, want 200", first.StatusCode)
+	}
+
+	second, err := http.Get(srv.URL + "/api/v1/")
+	if err != nil {
+		t.Fatalf("second GET /api/v1/ failed: %v", err)
+	}
+	defer second.Body.Close()
+	if second.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second status = %d, want 429", second.StatusCode)
+	}
+}
+
+func TestNew_SetsTimeouts(t *testing.T) {
+	cfg := testConfig()
+	srv := New(cfg, testLogger(), stubReadinessChecker{})
+
+	if srv.ReadTimeout != cfg.HTTPReadTimeout {
+		t.Errorf("ReadTimeout = %v, want %v", srv.ReadTimeout, cfg.HTTPReadTimeout)
+	}
+	if srv.WriteTimeout != cfg.HTTPWriteTimeout {
+		t.Errorf("WriteTimeout = %v, want %v", srv.WriteTimeout, cfg.HTTPWriteTimeout)
+	}
+	if srv.IdleTimeout != cfg.HTTPIdleTimeout {
+		t.Errorf("IdleTimeout = %v, want %v", srv.IdleTimeout, cfg.HTTPIdleTimeout)
 	}
 }

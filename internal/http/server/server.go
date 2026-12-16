@@ -4,6 +4,7 @@ package server
 import (
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -14,14 +15,37 @@ import (
 	"github.com/BHMario/orbit/internal/http/response"
 )
 
+const (
+	defaultReadHeaderTimeout = 10 * time.Second
+	defaultReadTimeout       = 15 * time.Second
+	defaultWriteTimeout      = 30 * time.Second
+	defaultIdleTimeout       = 60 * time.Second
+)
+
 // New creates and returns a configured *http.Server ready to ListenAndServe.
 func New(cfg *config.Config, logger *slog.Logger, readiness handlers.ReadinessChecker) *http.Server {
 	r := newRouter(cfg, logger, readiness)
 
+	readTimeout := cfg.HTTPReadTimeout
+	if readTimeout <= 0 {
+		readTimeout = defaultReadTimeout
+	}
+	writeTimeout := cfg.HTTPWriteTimeout
+	if writeTimeout <= 0 {
+		writeTimeout = defaultWriteTimeout
+	}
+	idleTimeout := cfg.HTTPIdleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = defaultIdleTimeout
+	}
+
 	return &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           r,
-		ReadHeaderTimeout: 10 * 1_000_000_000, // 10s in nanoseconds
+		ReadHeaderTimeout: defaultReadHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 }
 
@@ -29,18 +53,32 @@ func New(cfg *config.Config, logger *slog.Logger, readiness handlers.ReadinessCh
 func newRouter(cfg *config.Config, logger *slog.Logger, readiness handlers.ReadinessChecker) http.Handler {
 	r := chi.NewRouter()
 
+	maxBodyBytes := cfg.MaxBodyBytes
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = request.DefaultMaxBodyBytes
+	}
+
 	// --- Global middleware ---
 	r.Use(middleware.RequestID)
+	r.Use(middleware.SecurityHeaders(cfg.IsProduction()))
+	r.Use(middleware.CORS(cfg.CORSAllowedOrigins))
 	r.Use(middleware.Logger(logger))
 	r.Use(middleware.Recoverer(logger))
-	r.Use(middleware.MaxBodyBytes(request.DefaultMaxBodyBytes))
+	r.Use(middleware.Timeout(cfg.HTTPRequestTimeout))
+	r.Use(middleware.MaxBodyBytes(maxBodyBytes))
 
-	// --- Health endpoints (outside /api/v1, no auth required) ---
+	// --- Health endpoints (outside /api/v1, no auth or rate limit required) ---
 	r.Get("/health/live", handlers.HealthLive())
 	r.Get("/health/ready", handlers.HealthReady(readiness, logger))
 
 	// --- API v1 routes ---
 	r.Route("/api/v1", func(r chi.Router) {
+		if cfg.RateLimitEnabled {
+			limiter := middleware.NewMemoryRateLimiter(cfg.RateLimitRequests, cfg.RateLimitWindow)
+			r.Use(middleware.RateLimit(limiter, middleware.ClientIPKey(cfg.TrustProxyHeaders), logger))
+		}
+		r.Use(middleware.OriginValidation(cfg.CORSAllowedOrigins))
+
 		// Placeholder — routes will be added in future commits.
 		r.Get("/", func(w http.ResponseWriter, _ *http.Request) {
 			response.JSON(w, http.StatusOK, map[string]string{
