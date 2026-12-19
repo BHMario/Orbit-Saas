@@ -3,3 +3,23 @@
 //   sqlc v1.31.1
 
 package sqlcdb
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type User struct {
+	ID              uuid.UUID
+	Name            string
+	Email           string
+	PasswordHash    string
+	EmailVerifiedAt pgtype.Timestamptz
+	AvatarUrl       *string
+	Timezone        string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	DeletedAt       pgtype.Timestamptz
+}

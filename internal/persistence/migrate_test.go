@@ -79,9 +79,10 @@ func TestMigrations_FromEmptyDBAndPoolClose(t *testing.T) {
 		pool.Close()
 		t.Fatalf("Version() after Up failed: %v", err)
 	}
-	if ver != 1 {
+	expectedTopVersion := int64(len(results))
+	if ver != expectedTopVersion {
 		pool.Close()
-		t.Fatalf("expected version 1 after Up, got %d", ver)
+		t.Fatalf("expected version %d after Up, got %d", expectedTopVersion, ver)
 	}
 
 	// Verify citext extension was created.
@@ -113,7 +114,7 @@ func TestMigrations_FromEmptyDBAndPoolClose(t *testing.T) {
 		t.Errorf("expected 0 migrations on second Up(), got %d", len(secondRun))
 	}
 
-	// Verify Down reverts the migration cleanly.
+	// Verify Down reverts the latest migration cleanly.
 	downRes, err := migrator.Down(ctx)
 	if err != nil {
 		pool.Close()
@@ -129,9 +130,9 @@ func TestMigrations_FromEmptyDBAndPoolClose(t *testing.T) {
 		pool.Close()
 		t.Fatalf("Version() after Down failed: %v", err)
 	}
-	if ver != 0 {
+	if ver != expectedTopVersion-1 {
 		pool.Close()
-		t.Fatalf("expected version 0 after Down, got %d", ver)
+		t.Fatalf("expected version %d after Down, got %d", expectedTopVersion-1, ver)
 	}
 
 	// Leave test DB migrated cleanly.

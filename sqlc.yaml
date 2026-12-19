@@ -20,3 +20,5 @@ sql:
             go_type: "time.Time"
           - db_type: "pg_catalog.timestamptz"
             go_type: "time.Time"
+          - db_type: "citext"
+            go_type: "string"

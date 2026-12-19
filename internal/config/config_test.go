@@ -16,6 +16,7 @@ func clearConfigEnv(t *testing.T) {
 		"CORS_ALLOWED_ORIGINS", "HTTP_READ_TIMEOUT", "HTTP_WRITE_TIMEOUT",
 		"HTTP_IDLE_TIMEOUT", "HTTP_REQUEST_TIMEOUT", "MAX_BODY_BYTES",
 		"TRUST_PROXY_HEADERS", "RATE_LIMIT_ENABLED", "RATE_LIMIT_REQUESTS", "RATE_LIMIT_WINDOW",
+		"PASSWORD_HASH_MEMORY_KIB", "PASSWORD_HASH_ITERATIONS", "PASSWORD_HASH_PARALLELISM",
 	}
 	for _, key := range keys {
 		t.Setenv(key, "")
@@ -187,6 +188,20 @@ func TestLoad_ProductionRejectsInsecureConfig(t *testing.T) {
 				t.Setenv("MAX_BODY_BYTES", "0")
 			},
 			wantContain: "MAX_BODY_BYTES",
+		},
+		{
+			name: "weak argon2 memory in production",
+			setup: func(t *testing.T) {
+				t.Setenv("PASSWORD_HASH_MEMORY_KIB", "4096")
+			},
+			wantContain: "PASSWORD_HASH_MEMORY_KIB",
+		},
+		{
+			name: "weak argon2 iterations in production",
+			setup: func(t *testing.T) {
+				t.Setenv("PASSWORD_HASH_ITERATIONS", "1")
+			},
+			wantContain: "PASSWORD_HASH_ITERATIONS",
 		},
 	}
 

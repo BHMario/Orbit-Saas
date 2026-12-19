@@ -26,6 +26,10 @@ const (
 	defaultMaxBodyBytes       int64 = 1 << 20 // 1 MiB
 	defaultRateLimitRequests        = 120
 	defaultRateLimitWindow          = 1 * time.Minute
+
+	defaultPasswordHashMemoryKiB   uint32 = 65536
+	defaultPasswordHashIterations  uint32 = 3
+	defaultPasswordHashParallelism uint8  = 2
 )
 
 // Config holds all application configuration.
@@ -59,6 +63,11 @@ type Config struct {
 	RateLimitEnabled  bool
 	RateLimitRequests int
 	RateLimitWindow   time.Duration
+
+	// Password hashing (Argon2id)
+	PasswordHashMemoryKiB   uint32
+	PasswordHashIterations  uint32
+	PasswordHashParallelism uint8
 
 	// DatabaseURL is the PostgreSQL connection string.
 	DatabaseURL string
@@ -156,6 +165,21 @@ func Load() (*Config, error) {
 		parseErrs = append(parseErrs, err.Error())
 	}
 
+	pwMemoryKiB, err := getEnvUint32("PASSWORD_HASH_MEMORY_KIB", defaultPasswordHashMemoryKiB)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
+	pwIterations, err := getEnvUint32("PASSWORD_HASH_ITERATIONS", defaultPasswordHashIterations)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
+	pwParallelism, err := getEnvUint8("PASSWORD_HASH_PARALLELISM", defaultPasswordHashParallelism)
+	if err != nil {
+		parseErrs = append(parseErrs, err.Error())
+	}
+
 	publicAppURL := getEnvOrDefault("PUBLIC_APP_URL", "http://localhost:5173")
 	corsOrigins := parseCSVEnv("CORS_ALLOWED_ORIGINS")
 	if len(corsOrigins) == 0 && publicAppURL != "" {
@@ -163,29 +187,32 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		AppEnv:              getEnvOrDefault("APP_ENV", "development"),
-		AppName:             getEnvOrDefault("APP_NAME", "orbit"),
-		HTTPAddr:            getEnvOrDefault("HTTP_ADDR", ":8080"),
-		PublicAppURL:        publicAppURL,
-		APIBaseURL:          getEnvOrDefault("API_BASE_URL", "http://localhost:8080/api/v1"),
-		LogLevel:            getEnvOrDefault("LOG_LEVEL", "debug"),
-		HTTPReadTimeout:     httpReadTimeout,
-		HTTPWriteTimeout:    httpWriteTimeout,
-		HTTPIdleTimeout:     httpIdleTimeout,
-		HTTPRequestTimeout:  httpRequestTimeout,
-		MaxBodyBytes:        maxBodyBytes,
-		TrustProxyHeaders:   trustProxyHeaders,
-		CORSAllowedOrigins:  corsOrigins,
-		RateLimitEnabled:    rateLimitEnabled,
-		RateLimitRequests:   rateLimitRequests,
-		RateLimitWindow:     rateLimitWindow,
-		DatabaseURL:         os.Getenv("DATABASE_URL"),
-		DBMaxConns:          dbMaxConns,
-		DBMinConns:          dbMinConns,
-		DBMaxConnLifetime:   dbMaxConnLifetime,
-		DBMaxConnIdleTime:   dbMaxConnIdleTime,
-		DBConnectTimeout:    dbConnectTimeout,
-		DBHealthCheckPeriod: dbHealthCheckPeriod,
+		AppEnv:                  getEnvOrDefault("APP_ENV", "development"),
+		AppName:                 getEnvOrDefault("APP_NAME", "orbit"),
+		HTTPAddr:                getEnvOrDefault("HTTP_ADDR", ":8080"),
+		PublicAppURL:            publicAppURL,
+		APIBaseURL:              getEnvOrDefault("API_BASE_URL", "http://localhost:8080/api/v1"),
+		LogLevel:                getEnvOrDefault("LOG_LEVEL", "debug"),
+		HTTPReadTimeout:         httpReadTimeout,
+		HTTPWriteTimeout:        httpWriteTimeout,
+		HTTPIdleTimeout:         httpIdleTimeout,
+		HTTPRequestTimeout:      httpRequestTimeout,
+		MaxBodyBytes:            maxBodyBytes,
+		TrustProxyHeaders:       trustProxyHeaders,
+		CORSAllowedOrigins:      corsOrigins,
+		RateLimitEnabled:        rateLimitEnabled,
+		RateLimitRequests:       rateLimitRequests,
+		RateLimitWindow:         rateLimitWindow,
+		PasswordHashMemoryKiB:   pwMemoryKiB,
+		PasswordHashIterations:  pwIterations,
+		PasswordHashParallelism: pwParallelism,
+		DatabaseURL:             os.Getenv("DATABASE_URL"),
+		DBMaxConns:              dbMaxConns,
+		DBMinConns:              dbMinConns,
+		DBMaxConnLifetime:       dbMaxConnLifetime,
+		DBMaxConnIdleTime:       dbMaxConnIdleTime,
+		DBConnectTimeout:        dbConnectTimeout,
+		DBHealthCheckPeriod:     dbHealthCheckPeriod,
 	}
 
 	if err := cfg.validate(parseErrs); err != nil {
@@ -296,6 +323,17 @@ func (c *Config) validate(errs []string) error {
 		errs = append(errs, "DB_HEALTH_CHECK_PERIOD must be positive")
 	}
 
+	// Validate Argon2id password hashing parameters
+	if c.PasswordHashMemoryKiB < 1024 {
+		errs = append(errs, fmt.Sprintf("PASSWORD_HASH_MEMORY_KIB must be >= 1024; got %d", c.PasswordHashMemoryKiB))
+	}
+	if c.PasswordHashIterations < 1 {
+		errs = append(errs, fmt.Sprintf("PASSWORD_HASH_ITERATIONS must be >= 1; got %d", c.PasswordHashIterations))
+	}
+	if c.PasswordHashParallelism < 1 {
+		errs = append(errs, fmt.Sprintf("PASSWORD_HASH_PARALLELISM must be >= 1; got %d", c.PasswordHashParallelism))
+	}
+
 	// In production, enforce stricter security requirements so insecure settings
 	// cannot be activated silently.
 	if c.AppEnv == "production" {
@@ -310,6 +348,12 @@ func (c *Config) validate(errs []string) error {
 		}
 		if !c.RateLimitEnabled {
 			errs = append(errs, "RATE_LIMIT_ENABLED cannot be false in production")
+		}
+		if c.PasswordHashMemoryKiB < 19456 {
+			errs = append(errs, fmt.Sprintf("PASSWORD_HASH_MEMORY_KIB must be >= 19456 in production; got %d", c.PasswordHashMemoryKiB))
+		}
+		if c.PasswordHashIterations < 2 {
+			errs = append(errs, fmt.Sprintf("PASSWORD_HASH_ITERATIONS must be >= 2 in production; got %d", c.PasswordHashIterations))
 		}
 	}
 
@@ -424,4 +468,28 @@ func getEnvBool(key string, defaultValue bool) (bool, error) {
 		return false, fmt.Errorf("%s must be a valid boolean (true/false); got %q", key, v)
 	}
 	return parsed, nil
+}
+
+func getEnvUint32(key string, defaultValue uint32) (uint32, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return defaultValue, nil
+	}
+	parsed, err := strconv.ParseUint(v, 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a valid unsigned 32-bit integer; got %q", key, v)
+	}
+	return uint32(parsed), nil
+}
+
+func getEnvUint8(key string, defaultValue uint8) (uint8, error) {
+	v := os.Getenv(key)
+	if v == "" {
+		return defaultValue, nil
+	}
+	parsed, err := strconv.ParseUint(v, 10, 8)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a valid unsigned 8-bit integer; got %q", key, v)
+	}
+	return uint8(parsed), nil
 }

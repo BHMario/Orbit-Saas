@@ -6,12 +6,21 @@ package sqlcdb
 
 import (
 	"context"
+
+	"github.com/google/uuid"
 )
 
 type Querier interface {
 	// Baseline query to verify database connectivity and sqlc code generation.
 	// Domain queries will be added in their respective feature commits.
 	CheckDatabaseReadiness(ctx context.Context) (int32, error)
+	// User persistence queries.
+	// Active users filter deleted_at IS NULL.
+	CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error)
+	GetUserByEmailForAuth(ctx context.Context, email string) (GetUserByEmailForAuthRow, error)
+	GetUserByID(ctx context.Context, id uuid.UUID) (GetUserByIDRow, error)
+	UpdateUserPasswordHash(ctx context.Context, arg UpdateUserPasswordHashParams) (int64, error)
+	UserExistsByEmail(ctx context.Context, email string) (bool, error)
 }
 
 var _ Querier = (*Queries)(nil)
