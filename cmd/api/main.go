@@ -10,9 +10,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BHMario/orbit/internal/auth"
 	"github.com/BHMario/orbit/internal/config"
+	"github.com/BHMario/orbit/internal/http/handlers"
 	"github.com/BHMario/orbit/internal/http/server"
 	"github.com/BHMario/orbit/internal/persistence"
+	"github.com/BHMario/orbit/internal/persistence/sqlcdb"
 )
 
 func main() {
@@ -53,8 +56,43 @@ func main() {
 		"min_conns", cfg.DBMinConns,
 	)
 
+	// --- Assemble domain services and handlers ---
+	pwService, err := auth.NewPasswordService(auth.Argon2Params{
+		MemoryKiB:   cfg.PasswordHashMemoryKiB,
+		Iterations:  cfg.PasswordHashIterations,
+		Parallelism: cfg.PasswordHashParallelism,
+		SaltLength:  auth.DefaultArgon2SaltLength,
+		KeyLength:   auth.DefaultArgon2KeyLength,
+	})
+	if err != nil {
+		logger.Error("failed to initialize password service", "error", err)
+		os.Exit(1)
+	}
+
+	queries := sqlcdb.New(pool)
+	userRepo, err := auth.NewRepository(queries)
+	if err != nil {
+		logger.Error("failed to initialize user repository", "error", err)
+		os.Exit(1)
+	}
+
+	authService, err := auth.NewService(userRepo, pwService, logger)
+	if err != nil {
+		logger.Error("failed to initialize auth service", "error", err)
+		os.Exit(1)
+	}
+
+	authHandler, err := handlers.NewAuthHandler(authService, logger)
+	if err != nil {
+		logger.Error("failed to initialize auth handler", "error", err)
+		os.Exit(1)
+	}
+
 	// --- Create HTTP server ---
-	srv := server.New(cfg, logger, pool)
+	srv := server.New(cfg, logger, server.Dependencies{
+		Readiness: pool,
+		Auth:      authHandler,
+	})
 
 	// --- Graceful shutdown ---
 	// Listen for OS signals in a separate goroutine.

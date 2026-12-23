@@ -22,9 +22,15 @@ const (
 	defaultIdleTimeout       = 60 * time.Second
 )
 
+// Dependencies groups handler dependencies injected into the HTTP server.
+type Dependencies struct {
+	Readiness handlers.ReadinessChecker
+	Auth      *handlers.AuthHandler
+}
+
 // New creates and returns a configured *http.Server ready to ListenAndServe.
-func New(cfg *config.Config, logger *slog.Logger, readiness handlers.ReadinessChecker) *http.Server {
-	r := newRouter(cfg, logger, readiness)
+func New(cfg *config.Config, logger *slog.Logger, deps Dependencies) *http.Server {
+	r := newRouter(cfg, logger, deps)
 
 	readTimeout := cfg.HTTPReadTimeout
 	if readTimeout <= 0 {
@@ -50,7 +56,7 @@ func New(cfg *config.Config, logger *slog.Logger, readiness handlers.ReadinessCh
 }
 
 // newRouter builds the chi router with all middleware and routes.
-func newRouter(cfg *config.Config, logger *slog.Logger, readiness handlers.ReadinessChecker) http.Handler {
+func newRouter(cfg *config.Config, logger *slog.Logger, deps Dependencies) http.Handler {
 	r := chi.NewRouter()
 
 	maxBodyBytes := cfg.MaxBodyBytes
@@ -69,7 +75,7 @@ func newRouter(cfg *config.Config, logger *slog.Logger, readiness handlers.Readi
 
 	// --- Health endpoints (outside /api/v1, no auth or rate limit required) ---
 	r.Get("/health/live", handlers.HealthLive())
-	r.Get("/health/ready", handlers.HealthReady(readiness, logger))
+	r.Get("/health/ready", handlers.HealthReady(deps.Readiness, logger))
 
 	// --- API v1 routes ---
 	r.Route("/api/v1", func(r chi.Router) {
@@ -79,13 +85,19 @@ func newRouter(cfg *config.Config, logger *slog.Logger, readiness handlers.Readi
 		}
 		r.Use(middleware.OriginValidation(cfg.CORSAllowedOrigins))
 
-		// Placeholder — routes will be added in future commits.
 		r.Get("/", func(w http.ResponseWriter, _ *http.Request) {
 			response.JSON(w, http.StatusOK, map[string]string{
 				"name":    cfg.AppName,
 				"version": "0.0.0",
 			})
 		})
+
+		if deps.Auth != nil {
+			r.Route("/auth", func(r chi.Router) {
+				r.Post("/register", deps.Auth.Register())
+				r.Post("/login", deps.Auth.Login())
+			})
+		}
 	})
 
 	// --- Not found / method not allowed ---
@@ -112,6 +124,6 @@ func newRouter(cfg *config.Config, logger *slog.Logger, readiness handlers.Readi
 }
 
 // Router returns just the router for testing purposes.
-func Router(cfg *config.Config, logger *slog.Logger, readiness handlers.ReadinessChecker) http.Handler {
-	return newRouter(cfg, logger, readiness)
+func Router(cfg *config.Config, logger *slog.Logger, deps Dependencies) http.Handler {
+	return newRouter(cfg, logger, deps)
 }
