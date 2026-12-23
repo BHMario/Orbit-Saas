@@ -53,7 +53,7 @@ func run(args []string) error {
 
 	pool, err := persistence.NewPool(ctx, persistence.PoolConfig{
 		URL:            *dsn,
-		MaxConns:       2,
+		MaxConns:       4,
 		MinConns:       0,
 		ConnectTimeout: 5 * time.Second,
 	})

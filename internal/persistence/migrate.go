@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 )
 
 // Migrator executes versioned SQL migrations against PostgreSQL using goose.
@@ -19,8 +20,9 @@ type Migrator struct {
 }
 
 // NewMigrator builds a Migrator backed by the given pgxpool and migration filesystem.
-// Callers must invoke Close() when finished to release the database/sql wrapper;
-// closing the Migrator does not close the underlying pgxpool.Pool.
+// It enables a PostgreSQL session advisory lock so concurrent migration invocations
+// serialize safely. Callers must invoke Close() when finished to release the
+// database/sql wrapper; closing the Migrator does not close the underlying pgxpool.Pool.
 func NewMigrator(pool *pgxpool.Pool, fsys fs.FS) (*Migrator, error) {
 	if pool == nil {
 		return nil, errors.New("database pool is required for migrations")
@@ -29,8 +31,18 @@ func NewMigrator(pool *pgxpool.Pool, fsys fs.FS) (*Migrator, error) {
 		return nil, errors.New("migrations filesystem is required")
 	}
 
+	sessionLocker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(1, 60))
+	if err != nil {
+		return nil, fmt.Errorf("initialize migration session locker: %w", err)
+	}
+
 	sqlDB := stdlib.OpenDBFromPool(pool)
-	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, fsys)
+	provider, err := goose.NewProvider(
+		goose.DialectPostgres,
+		sqlDB,
+		fsys,
+		goose.WithSessionLocker(sessionLocker),
+	)
 	if err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("initialize migration provider: %w", err)
